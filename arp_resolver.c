@@ -20,35 +20,18 @@ extern int mac_cache_logtype;
 #define ARP_BURST_SIZE 32
 
 /* Send ARP request */
+/* TODO: coalesce ARP request sending (instead of sending them one-by-one) */
 static int
 send_arp_request(uint16_t port_id, uint32_t src_ip, uint32_t dst_ip,
-		 const struct rte_ether_addr *src_mac)
+		 const struct rte_ether_addr *src_mac, struct rte_mbuf *m)
 {
-	struct rte_mbuf *m;
-	struct rte_ether_hdr *eth_hdr;
-	struct rte_arp_hdr *arp_hdr;
-	struct rte_mempool *mp;
-	int ret;
+	struct rte_ether_hdr *eth_hdr = rte_pktmbuf_mtod(m, struct rte_ether_hdr *);
 
-	mp = rte_pktmbuf_pool_by_name("MBUF_POOL");
-	if (!mp) {
-		MAC_CACHE_LOG(ERR, "Cannot find mbuf pool for ARP");
-		return -1;
-	}
-
-	m = rte_pktmbuf_alloc(mp);
-	if (!m) {
-		MAC_CACHE_LOG(ERR, "Failed to allocate mbuf for ARP request");
-		return -1;
-	}
-
-	eth_hdr = rte_pktmbuf_mtod(m, struct rte_ether_hdr *);
-	
 	memset(&eth_hdr->dst_addr, 0xFF, RTE_ETHER_ADDR_LEN);
 	rte_ether_addr_copy(src_mac, &eth_hdr->src_addr);
 	eth_hdr->ether_type = rte_cpu_to_be_16(RTE_ETHER_TYPE_ARP);
 
-	arp_hdr = (struct rte_arp_hdr *)(eth_hdr + 1);
+	struct rte_arp_hdr *arp_hdr = (struct rte_arp_hdr *) (eth_hdr + 1);
 	arp_hdr->arp_hardware = rte_cpu_to_be_16(RTE_ARP_HRD_ETHER);
 	arp_hdr->arp_protocol = rte_cpu_to_be_16(RTE_ETHER_TYPE_IPV4);
 	arp_hdr->arp_hlen = RTE_ETHER_ADDR_LEN;
@@ -64,7 +47,7 @@ send_arp_request(uint16_t port_id, uint32_t src_ip, uint32_t dst_ip,
 	m->data_len = sizeof(struct rte_ether_hdr) + sizeof(struct rte_arp_hdr);
 	m->pkt_len = m->data_len;
 
-	ret = rte_eth_tx_burst(port_id, 0, &m, 1);
+	int ret = rte_eth_tx_burst(port_id, 0, &m, 1);
 	if (ret < 1) {
 		rte_pktmbuf_free(m);
 		return -1;
@@ -75,8 +58,7 @@ send_arp_request(uint16_t port_id, uint32_t src_ip, uint32_t dst_ip,
 
 /* Update cache with resolved MAC */
 static void
-update_cache_with_mac(struct mac_cache *cache, uint32_t dst_ip,
-		      const struct rte_ether_addr *mac)
+update_cache_with_mac(struct mac_cache *cache, uint32_t dst_ip, const struct rte_ether_addr *mac)
 {
 	uint32_t next = 0;
 	const void *k;
@@ -120,29 +102,24 @@ mark_cache_denied(struct mac_cache *cache, uint32_t dst_ip)
 static void
 process_arp_reply(struct mac_cache *cache, struct rte_mbuf *m)
 {
-	struct rte_ether_hdr *eth_hdr;
-	struct rte_arp_hdr *arp_hdr;
-	uint32_t src_ip;
-	uint32_t i;
-
-	eth_hdr = rte_pktmbuf_mtod(m, struct rte_ether_hdr *);
-	arp_hdr = (struct rte_arp_hdr *)(eth_hdr + 1);
+	struct rte_ether_hdr *eth_hdr = rte_pktmbuf_mtod(m, struct rte_ether_hdr *);
+	struct rte_arp_hdr *arp_hdr = (struct rte_arp_hdr *) (eth_hdr + 1);
 
 	if (rte_be_to_cpu_16(arp_hdr->arp_opcode) != RTE_ARP_OP_REPLY)
 		return;
 
-	src_ip = rte_be_to_cpu_32(arp_hdr->arp_data.arp_sip);
+	uint32_t src_ip = rte_be_to_cpu_32(arp_hdr->arp_data.arp_sip);
 
 	/* Update cache */
 	update_cache_with_mac(cache, src_ip, &arp_hdr->arp_data.arp_sha);
 
 	/* Remove from pending list - linear scan over parallel IP array */
-	for (i = 0; i < cache->pending_arp_count; i++) {
+	for (uint32_t i = 0; i < cache->pending_arp_count; i++) {
 		if (cache->pending_arp_ips[i] == src_ip) {
 			/* Return to freelist */
 			cache->pending_arps[i].next_free = cache->pending_arp_freelist_head;
 			cache->pending_arp_freelist_head = i;
-			
+
 			/* Remove from active list - swap with last */
 			cache->pending_arp_count--;
 			if (i < cache->pending_arp_count) {
@@ -201,6 +178,17 @@ setup_arp_rx_queue(uint16_t port_id, uint16_t queue_id)
 	return 0;
 }
 
+static int
+alloc_mbufs(struct rte_mbuf **bufs, int start, int count, struct rte_mempool *mp)
+{
+	for (int i = 0; i < count; i++) {
+		bufs[start + i] = rte_pktmbuf_alloc(mp);
+		if (!bufs[start + i])
+			return i;
+	}
+	return count;
+}
+
 /* ARP resolver main thread */
 int
 arp_resolver_main(void *arg)
@@ -208,37 +196,45 @@ arp_resolver_main(void *arg)
 	struct arp_resolver_ctx *ctx = (struct arp_resolver_ctx *)arg;
 	struct mac_cache *cache = ctx->cache;
 	struct rte_mbuf *rx_bufs[ARP_BURST_SIZE];
+	struct rte_mbuf *tx_bufs[ARP_BURST_SIZE];
+	int tx_mbufs_ready = 0;
 	struct arp_request req;
-	uint16_t nb_rx;
-	uint64_t now_ns, last_retry_ns = 0;
-	uint32_t i;
+	uint64_t last_retry_ns = 0;
+	int i;
 
-	MAC_CACHE_LOG(INFO, "ARP resolver started on lcore %u (queue %u)",
-		      ctx->lcore_id, ctx->arp_rx_queue);
+	struct rte_mempool *mp = cache->mem_pool;
+	if (!mp) {
+		MAC_CACHE_LOG(ERR, "Cannot find mbuf pool for ARP");
+		return -1;
+	}
+	tx_mbufs_ready = alloc_mbufs(tx_bufs, 0, ARP_BURST_SIZE, mp);
+
+	MAC_CACHE_LOG(INFO, "ARP resolver started on lcore %u (queue %u)", ctx->lcore_id, ctx->arp_rx_queue);
 
 	while (!(*ctx->force_quit)) {
-		now_ns = get_time_ns();
+		uint64_t now_ns = get_time_ns();
 
 		/* Process ARP replies from dedicated RX queue */
-		nb_rx = rte_eth_rx_burst(ctx->port_id, ctx->arp_rx_queue,
-					 rx_bufs, ARP_BURST_SIZE);
-		
-		for (i = 0; i < nb_rx; i++) {
+		int nb_rx = rte_eth_rx_burst(ctx->port_id, ctx->arp_rx_queue, rx_bufs, ARP_BURST_SIZE);
+
+		// TODO: recycle mbufs into tx_bufs
+		for (i = 0; i < nb_rx; ++i) {
 			process_arp_reply(cache, rx_bufs[i]);
 			rte_pktmbuf_free(rx_bufs[i]);
 		}
 
 		/* Dequeue new ARP requests */
-		while (rte_ring_sc_dequeue(cache->arp_queue, (void **)&req) == 0) {
+		while (rte_ring_sc_dequeue(cache->arp_queue, (void **)&req) == 0
+			   && tx_mbufs_ready > 0) {
 			/* Allocate from freelist */
 			if (cache->pending_arp_freelist_head != UINT32_MAX) {
 				uint32_t idx = cache->pending_arp_freelist_head;
 				struct pending_arp *p = &cache->pending_arps[idx];
-				
+
 				/* Remove from freelist */
 				cache->pending_arp_freelist_head = p->next_free;
 				p->next_free = UINT32_MAX;  /* Mark as in use */
-				
+
 				/* Add to active list at slot 'count' */
 				cache->pending_arp_ips[cache->pending_arp_count] = req.dst_ip;
 				p->last_sent_ns = now_ns;
@@ -249,14 +245,17 @@ arp_resolver_main(void *arg)
 				send_arp_request(ctx->port_id,
 						cache->config.local_ip,
 						req.dst_ip,
-						&cache->config.local_mac);
-				
+						&cache->config.local_mac,
+						tx_bufs[--tx_mbufs_ready]);
+
 				__atomic_add_fetch(&cache->arp_requests_sent, 1,
 						   __ATOMIC_RELAXED);
 			} else {
 				MAC_CACHE_LOG(WARNING, "Pending ARP list full");
 			}
 		}
+		if (ARP_BURST_SIZE != tx_mbufs_ready)
+			tx_mbufs_ready += alloc_mbufs(tx_bufs, tx_mbufs_ready, ARP_BURST_SIZE - tx_mbufs_ready, mp);
 
 		/* Retry pending ARPs (every 1 second) - scan parallel arrays */
 		if (now_ns - last_retry_ns > MAC_CACHE_ARP_RETRY_INTERVAL_MS * 1000000UL) {
@@ -264,7 +263,8 @@ arp_resolver_main(void *arg)
 
 			/* Linear scan over active entries (SIMD-friendly) */
 			i = 0;
-			while (i < cache->pending_arp_count) {
+			while (i < cache->pending_arp_count
+				   && tx_mbufs_ready > 0) {
 				uint32_t dst_ip = cache->pending_arp_ips[i];
 				struct pending_arp *p = &cache->pending_arps[i];
 				
@@ -303,7 +303,8 @@ arp_resolver_main(void *arg)
 						send_arp_request(ctx->port_id,
 								cache->config.local_ip,
 								dst_ip,
-								&cache->config.local_mac);
+								&cache->config.local_mac,
+								tx_bufs[--tx_mbufs_ready]);
 						
 						p->last_sent_ns = now_ns;
 						
@@ -314,6 +315,8 @@ arp_resolver_main(void *arg)
 				
 				i++;
 			}
+			if (ARP_BURST_SIZE != tx_mbufs_ready)
+				tx_mbufs_ready += alloc_mbufs(tx_bufs, tx_mbufs_ready, ARP_BURST_SIZE - tx_mbufs_ready, mp);
 		}
 
 		/* Small sleep if no work */
