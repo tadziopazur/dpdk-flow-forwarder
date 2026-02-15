@@ -222,46 +222,47 @@ parse_config_json(const char *filename, struct mac_cache_config *config)
 static int
 prepopulate_cache(struct mac_cache *cache)
 {
-	uint32_t i, idx;
 	uint32_t static_count = 0, denied_count = 0;
+	assert(cache->freelist_head < cache->max_entries);
 
-	for (i = 0; i < cache->config.num_rules; i++) {
+	for (uint32_t i = 0; i < cache->config.num_rules; i++) {
 		const struct mac_config_rule *rule = &cache->config.rules[i];
 		
 		/* Only pre-populate exact matches (no wildcards) */
 		if (rule->ip_mask != 0xFFFFFFFF || rule->port_wildcard)
 			continue;
-		
+
 		if (rule->type != MAC_CONFIG_STATIC && rule->type != MAC_CONFIG_DENIED)
 			continue;
 
 		/* Find free entry */
-		for (idx = 0; idx < cache->max_entries; idx++) {
-			if (cache->entries[idx].state == MAC_STATE_FREE) {
-				struct mac_cache_entry *entry = &cache->entries[idx];
-				struct mac_cache_key key;
-				
-				key.dst_ip = rule->dst_ip;
-				key.dst_port = rule->dst_port;
-				key._pad = 0;
-				
-				entry->key = key;
-				entry->timestamp_ns = get_time_ns();
-				
-				if (rule->type == MAC_CONFIG_STATIC) {
-					rte_ether_addr_copy(&rule->mac, &entry->mac);
-					entry->state = MAC_STATE_STATIC;
-					static_count++;
-				} else {
-					entry->state = MAC_STATE_DENIED;
-					denied_count++;
-				}
-				
-				rte_hash_add_key_data(cache->cache_hash, &key, entry);
-				cache->num_entries++;
-				break;
-			}
+		uint32_t idx = cache->freelist_head;
+		assert(idx != MAC_CACHE_INVALID_INDEX);
+		assert(cache->entries[idx].state == MAC_STATE_FREE);
+
+		struct mac_cache_entry *entry = &cache->entries[idx];
+		cache->freelist_head = entry->next_free;
+		entry->next_free = MAC_CACHE_INVALID_INDEX;
+
+		struct mac_cache_key key;
+		key.dst_ip = rule->dst_ip;
+		key.dst_port = rule->dst_port;
+		key._pad = 0;
+
+		entry->key = key;
+		entry->timestamp_ns = get_time_ns();
+
+		if (rule->type == MAC_CONFIG_STATIC) {
+			rte_ether_addr_copy(&rule->mac, &entry->mac);
+			entry->state = MAC_STATE_STATIC;
+			static_count++;
+		} else {
+			entry->state = MAC_STATE_DENIED;
+			denied_count++;
 		}
+
+		rte_hash_add_key_data(cache->cache_hash, &key, entry);
+		cache->num_entries++;
 	}
 
 	MAC_CACHE_LOG(INFO, "Pre-populated cache: %u static, %u denied",
@@ -295,6 +296,12 @@ mac_cache_init(struct mac_cache *cache, const char *config_file)
 		MAC_CACHE_LOG(ERR, "Failed to allocate cache entries");
 		return -ENOMEM;
 	}
+	cache->freelist_head = 0;
+	for (i = 0; i < cache->max_entries; ++i) {
+		cache->entries[i].state = MAC_STATE_FREE;
+		cache->entries[i].next_free = i + 1;
+	}
+	cache->entries[cache->max_entries - 1].next_free = MAC_CACHE_INVALID_INDEX;
 
 	/* Create hash table */
 	memset(&hash_params, 0, sizeof(hash_params));
@@ -349,8 +356,7 @@ mac_cache_init(struct mac_cache *cache, const char *config_file)
 	/* Pre-populate static and denied entries */
 	prepopulate_cache(cache);
 
-	MAC_CACHE_LOG(INFO, "MAC cache initialized: %u max entries",
-		      cache->max_entries);
+	MAC_CACHE_LOG(INFO, "MAC cache initialized: %u max entries", cache->max_entries);
 
 	return 0;
 }
@@ -382,7 +388,6 @@ mac_cache_lookup(struct mac_cache *cache, uint32_t dst_ip, uint16_t dst_port,
 {
 	struct mac_cache_key key;
 	struct mac_cache_entry *entry;
-	int ret;
 
 	__atomic_add_fetch(&cache->lookups, 1, __ATOMIC_RELAXED);
 
@@ -391,7 +396,7 @@ mac_cache_lookup(struct mac_cache *cache, uint32_t dst_ip, uint16_t dst_port,
 	key._pad = 0;
 
 	/* O(1) hash lookup */
-	ret = rte_hash_lookup_data(cache->cache_hash, &key, (void **)&entry);
+	int ret = rte_hash_lookup_data(cache->cache_hash, &key, (void **) &entry);
 	if (ret < 0) {
 		/* Cache miss - queue for cache mgmt thread */
 		struct cache_miss_req req;
@@ -400,7 +405,7 @@ mac_cache_lookup(struct mac_cache *cache, uint32_t dst_ip, uint16_t dst_port,
 		req._pad = 0;
 		
 		rte_ring_mp_enqueue(cache->miss_queue, &req);
-		
+
 		__atomic_add_fetch(&cache->misses, 1, __ATOMIC_RELAXED);
 		return MAC_BUSY;
 	}
@@ -422,14 +427,14 @@ mac_cache_lookup(struct mac_cache *cache, uint32_t dst_ip, uint16_t dst_port,
 				req.dst_ip = dst_ip;
 				req.dst_port = dst_port;
 				req._pad = 0;
-				
+
 				rte_ring_mp_enqueue(cache->miss_queue, &req);
-				
+
 				__atomic_add_fetch(&cache->expired, 1, __ATOMIC_RELAXED);
 				return MAC_BUSY;
 			}
+			// TODO: if TTL is running out (i.e.: 5s before expiry) send query request
 		}
-		
 		rte_ether_addr_copy(&entry->mac, mac_out);
 		__atomic_add_fetch(&cache->hits, 1, __ATOMIC_RELAXED);
 		return MAC_FOUND;
@@ -465,6 +470,8 @@ mac_cache_remove(struct mac_cache *cache, uint32_t dst_ip, uint16_t dst_port)
 	rte_hash_del_key(cache->cache_hash, &key);
 	entry->state = MAC_STATE_FREE;
 	cache->num_entries--;
+	entry->next_free = cache->freelist_head;
+	cache->freelist_head = entry - cache->entries;
 
 	return 0;
 }

@@ -23,10 +23,10 @@ filter_thread_main(void *arg)
 	struct filter_thread_stats *stats;
 	struct rte_mbuf *bufs[RX_BURST_SIZE];
 	struct rte_mbuf *out_bufs[RX_BURST_SIZE];
-	uint16_t nb_deq, nb_enq, nb_out;
+	uint16_t nb_deq, nb_out;
 	uint16_t i;
 	uint64_t processed, processed_bytes, matched, no_match;
-	uint64_t swapped, dropped;
+	uint64_t swapped;
 
 	stats = &config->shm->filter_stats[ctx->filter_id];
 
@@ -54,12 +54,11 @@ filter_thread_main(void *arg)
 			struct rte_mbuf *m = bufs[i];
 			struct flow_key key;
 			struct flow_stats *flow_stats;
-			int ret;
 
 			processed_bytes += rte_pktmbuf_pkt_len(m);
 
 			/* Extract flow key */
-			ret = pkt_fwd_extract_flow_key(m, &key);
+			int ret = pkt_fwd_extract_flow_key(m, &key);
 			if (ret < 0) {
 				/* Should not happen - non-IP filtered by rte_flow */
 				rte_pktmbuf_free(m);
@@ -109,11 +108,11 @@ filter_thread_main(void *arg)
 		//   receive was full (nb_deq == RX_BURST_SIZE)
 		//   there are more than FILTER_THRESHOLD packets accumulated in out_bufs
 		if (nb_out > 0) {
-			nb_enq = rte_ring_mp_enqueue_burst(ctx->output_ring,
-							   (void **)out_bufs,
-							   nb_out, NULL);
+			uint16_t nb_enq = rte_ring_mp_enqueue_burst(ctx->output_ring,
+			                                            (void **) out_bufs,
+			                                            nb_out, NULL);
 
-			dropped = 0;
+			uint64_t dropped = 0;
 
 			/* Handle ring full condition */
 			if (unlikely(nb_enq < nb_out)) {

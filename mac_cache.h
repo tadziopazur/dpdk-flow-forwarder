@@ -25,15 +25,17 @@ extern "C" {
 #define MAC_CACHE_ARP_QUEUE_SIZE 4096
 #define MAC_CACHE_MAX_PENDING_ARPS 4096
 
+#define MAC_CACHE_INVALID_INDEX (-1U)
+
 /* MAC lookup results */
-enum mac_lookup_result {
+enum mac_lookup_result : uint8_t {
 	MAC_FOUND,      /* MAC populated, forward packet */
 	MAC_DENIED,     /* Explicitly denied, drop packet */
 	MAC_BUSY,       /* ARP pending, drop packet */
 };
 
 /* Cache entry state */
-enum mac_entry_state {
+enum mac_entry_state : uint8_t {
 	MAC_STATE_FREE = 0,     /* Entry not in use */
 	MAC_STATE_STATIC,       /* From config, never expires */
 	MAC_STATE_DENIED,       /* From config or ARP failure */
@@ -48,33 +50,32 @@ struct mac_cache_key {
 	uint16_t _pad;
 } __rte_aligned(8);
 
-/* Cache entry */
+/* Cache entry - 28B. TODO: trim to 16B */
 struct mac_cache_entry {
 	struct mac_cache_key key;
 	struct rte_ether_addr mac;
 	enum mac_entry_state state;
 	uint64_t timestamp_ns;  /* Creation or last update time */
-	uint32_t _pad;
-} __rte_aligned(64);
+	uint32_t next_free;
+} __rte_aligned(32);
 
 /* Config rule types */
-enum mac_config_type {
+enum mac_config_type : uint8_t {
 	MAC_CONFIG_STATIC = 0,
 	MAC_CONFIG_DENIED,
 	MAC_CONFIG_DYNAMIC,
 };
 
-/* Config rule with wildcard support */
+/* Config rule with wildcard support, 20B */
 struct mac_config_rule {
 	uint32_t dst_ip;
 	uint32_t ip_mask;       /* 0xFFFFFFFF = exact, 0 = wildcard */
 	uint16_t dst_port;
 	uint16_t port_wildcard; /* 0 = exact match, 1 = wildcard */
-	enum mac_config_type type;
 	struct rte_ether_addr mac;  /* For STATIC type */
+	enum mac_config_type type;
 	uint8_t active;
-	uint8_t _pad[3];
-} __rte_aligned(64);
+} __rte_aligned(32);
 
 /* Cache miss request (filter thread → cache mgmt thread) */
 struct cache_miss_req {
@@ -123,7 +124,10 @@ struct mac_cache {
 	struct mac_cache_entry *entries;
 	uint32_t num_entries;
 	uint32_t max_entries;
-	
+	uint32_t freelist_head;
+
+	struct rte_mempool *mem_pool;
+
 	/* Cache miss queue (filter threads → cache mgmt thread) */
 	struct rte_ring *miss_queue;
 	
@@ -193,7 +197,7 @@ int setup_arp_rx_queue(uint16_t port_id, uint16_t queue_id);
 static inline bool
 is_local_subnet(uint32_t ip, uint32_t local_ip, uint32_t netmask)
 {
-	return (ip & netmask) == (local_ip & netmask);
+	return ((ip ^ local_ip) & netmask) == 0;
 }
 
 /* Helper: Get timestamp in nanoseconds */
