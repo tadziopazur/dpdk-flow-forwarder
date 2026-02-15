@@ -48,15 +48,8 @@ static struct tx_thread_ctx tx_context;
 static int
 configure_rss(struct rte_eth_conf *port_conf, struct rte_eth_dev_info const *dev_info, uint16_t num_queues)
 {
+	(void)num_queues;
 	int ret = 0;
-
-	ret = rte_eth_dev_info_get(port, &dev_info);
-	if (ret != 0) {
-		PKT_FWD_LOG(ERR, "Error getting device info: %s",
-			    strerror(-ret));
-		return ret;
-	}
-
 	/* Configure RSS */
 	uint64_t rx_req_offloads = RTE_ETH_RSS_IP | RTE_ETH_RSS_TCP | RTE_ETH_RSS_UDP;
 
@@ -241,11 +234,11 @@ ingress_port_init(uint16_t port, struct rte_mempool *mbuf_pool, uint16_t num_rx_
 static int
 egress_port_init(uint16_t port, struct rte_mempool *mbuf_pool, uint16_t num_tx_queues)
 {
+	(void)mbuf_pool;
 	struct rte_eth_conf port_conf;
 	struct rte_eth_dev_info dev_info;
 	struct rte_eth_txconf txconf;
 	int ret;
-	uint16_t q;
 
 	ret = port_init_common(port, &port_conf, &dev_info);
 	if (ret < 0)
@@ -331,7 +324,7 @@ parse_args(int argc, char **argv)
 		{"input_ring",  required_argument, NULL, 'i'},
 		{"output_ring", required_argument, NULL, 'o'},
 		{"mbufs",       required_argument, NULL, 'm'},
-		{"flow_file",   required_argument, (int const *)"flows.csv", 'f'},
+		{"flow_file",   required_argument, (int *)"flows.csv", 'f'},
 		{"help",        no_argument, NULL, 'h'},
 		{NULL, 0, NULL, 0}
 	};
@@ -494,7 +487,7 @@ main(int argc, char *argv[])
 		rte_exit(EXIT_FAILURE, "Cannot init RX port %u\n", g_config.port_rx);
 
 	/* Initialize TX port */
-	if (egress_port_init(g_config.port_tx, g_config.mbuf_pool, 2, 0) != 0)
+	if (egress_port_init(g_config.port_tx, g_config.mbuf_pool, 2) != 0)
 		rte_exit(EXIT_FAILURE, "Cannot init TX port %u\n", g_config.port_tx);
 
 	/* Allocate thread contexts */
