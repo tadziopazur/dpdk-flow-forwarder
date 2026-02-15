@@ -275,8 +275,7 @@ pkt_fwd_update_dpdk_stats(struct pkt_fwd_config *config)
 			rs->capacity = rte_ring_get_capacity(config->input_rings[i]);
 			rs->used = rte_ring_count(config->input_rings[i]);
 			rs->free = rte_ring_free_count(config->input_rings[i]);
-			strncpy(rs->name, config->input_rings[i]->name,
-				RTE_RING_NAMESIZE - 1);
+			strncpy(rs->name, config->input_rings[i]->name, RTE_RING_NAMESIZE - 1);
 		}
 	}
 
@@ -285,8 +284,7 @@ pkt_fwd_update_dpdk_stats(struct pkt_fwd_config *config)
 		rs->capacity = rte_ring_get_capacity(config->output_ring);
 		rs->used = rte_ring_count(config->output_ring);
 		rs->free = rte_ring_free_count(config->output_ring);
-		strncpy(rs->name, config->output_ring->name,
-			RTE_RING_NAMESIZE - 1);
+		strncpy(rs->name, config->output_ring->name, RTE_RING_NAMESIZE - 1);
 	}
 
 	stats->creation_time_ns = pkt_fwd_get_time_ns();

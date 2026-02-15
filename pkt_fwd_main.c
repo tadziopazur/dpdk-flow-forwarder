@@ -58,6 +58,7 @@ configure_rss(uint16_t port, uint16_t num_queues)
 	rss_conf.rss_key = NULL;  /* Use default key */
 	rss_conf.rss_key_len = 0;
 	rss_conf.rss_hf = RTE_ETH_RSS_IP | RTE_ETH_RSS_TCP | RTE_ETH_RSS_UDP;
+	rss_conf.num_rx_queues = num_queues;
 
 	/* Verify RSS support */
 	if ((dev_info.flow_type_rss_offloads & rss_conf.rss_hf) != rss_conf.rss_hf) {
@@ -263,7 +264,7 @@ print_usage(const char *prgname)
 	       "  -i, --input-ring NUM Input ring size (default: 8192)\n"
 	       "  -o, --output-ring NUM Output ring size (default: 32768)\n"
 	       "  -m, --mbufs NUM      Number of mbufs (default: ~500K for 1GB)\n"
-	       "  -f, --flow_file      File path describing flows (ip:port,ip:port,proto,MAC)\n",
+	       "  -f, --flow_file      File path describing flows (ip:port,ip:port,proto,MAC)\n"
 	       "  -h, --help           Show this help\n",
 	       prgname);
 }
@@ -279,7 +280,7 @@ parse_args(int argc, char **argv)
 		{"input_ring",  required_argument, NULL, 'i'},
 		{"output_ring", required_argument, NULL, 'o'},
 		{"mbufs",       required_argument, NULL, 'm'},
-		{"flow_file",   required_argument, "flows.csv", 'f'},
+		{"flow_file",   required_argument, (int const *)"flows.csv", 'f'},
 		{"help",        no_argument, NULL, 'h'},
 		{NULL, 0, NULL, 0}
 	};

@@ -88,7 +88,8 @@ filter_thread_main(void *arg)
 				break;
 			}
 			/* Update flow statistics */
-			pkt_fwd_flow_update(flow_stats, rte_pktmbuf_pkt_len(m));
+			if (pkt_fwd_flow_lookup(config, &key, &flow_stats) >= 0)
+				pkt_fwd_flow_update(flow_stats, rte_pktmbuf_pkt_len(m));
 		}
 
 		/* Update statistics */
@@ -109,9 +110,7 @@ filter_thread_main(void *arg)
 		//   receive was full (nb_deq == RX_BURST_SIZE)
 		//   there are more than FILTER_THRESHOLD packets accumulated in out_bufs
 		if (nb_out > 0) {
-			nb_enq = rte_ring_mp_enqueue_burst(ctx->output_ring,
-							   (void **)out_bufs,
-							   nb_out, NULL);
+			nb_enq = rte_ring_mp_enqueue_burst(ctx->output_ring, (void **)out_bufs, nb_out, NULL);
 
 			dropped = 0;
 
