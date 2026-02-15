@@ -54,7 +54,6 @@ filter_thread_main(void *arg)
 			struct rte_mbuf *m = bufs[i];
 			struct flow_key key;
 			struct flow_stats *flow_stats;
-			int new_dst_mac_idx = MAC_IDX_INVALID;
 			int ret;
 
 			processed_bytes += rte_pktmbuf_pkt_len(m);
@@ -66,10 +65,6 @@ filter_thread_main(void *arg)
 				rte_pktmbuf_free(m);
 				continue;
 			}
-
-			/* Lookup/create flow entry */
-			__atomic_add_fetch(&stats->flow_lookups, 1,
-					   __ATOMIC_RELAXED);
 
 			struct rte_ether_addr dst_mac;
 			enum mac_lookup_result result = mac_cache_lookup(config->mac_cache,
@@ -110,27 +105,28 @@ filter_thread_main(void *arg)
 				   __ATOMIC_RELAXED);
 
 		/* Enqueue processed packets to output ring if threshold met */
-		if (nb_out >= FILTER_THRESHOLD || nb_out == nb_deq) {
-			if (nb_out > 0) {
-				nb_enq = rte_ring_mp_enqueue_burst(ctx->output_ring,
-								   (void **)out_bufs,
-								   nb_out, NULL);
-				
-				dropped = 0;
-				
-				/* Handle ring full condition */
-				if (unlikely(nb_enq < nb_out)) {
-					dropped = nb_out - nb_enq;
-					
-					/* Free packets that couldn't be enqueued */
-					for (i = nb_enq; i < nb_out; i++)
-						rte_pktmbuf_free(out_bufs[i]);
-					
-					__atomic_add_fetch(&stats->ring_full_events, 1,
-							   __ATOMIC_RELAXED);
-					__atomic_add_fetch(&stats->dropped_packets, dropped,
-							   __ATOMIC_RELAXED);
-				}
+		// TODO: only transfer the processed packets if either:
+		//   receive was full (nb_deq == RX_BURST_SIZE)
+		//   there are more than FILTER_THRESHOLD packets accumulated in out_bufs
+		if (nb_out > 0) {
+			nb_enq = rte_ring_mp_enqueue_burst(ctx->output_ring,
+							   (void **)out_bufs,
+							   nb_out, NULL);
+
+			dropped = 0;
+
+			/* Handle ring full condition */
+			if (unlikely(nb_enq < nb_out)) {
+				dropped = nb_out - nb_enq;
+
+				/* Free packets that couldn't be enqueued */
+				for (i = nb_enq; i < nb_out; i++)
+					rte_pktmbuf_free(out_bufs[i]);
+
+				__atomic_add_fetch(&stats->ring_full_events, 1,
+						   __ATOMIC_RELAXED);
+				__atomic_add_fetch(&stats->dropped_packets, dropped,
+						   __ATOMIC_RELAXED);
 			}
 		}
 	}

@@ -37,7 +37,7 @@ extern "C" {
 #define SHM_NAME "/pkt_fwd_stats"
 #define RX_BURST_SIZE 32
 #define TX_BURST_SIZE 64
-#define FILTER_THRESHOLD (BURST_SIZE / 2)  /* Push threshold for filter threads */
+#define FILTER_THRESHOLD (TX_BURST_SIZE / 2)  /* Push threshold for filter threads */
 
 /* Thread types */
 enum thread_type {
