@@ -375,44 +375,6 @@ parse_args(int argc, char **argv)
 	return 0;
 }
 
-/* Initialize MAC swap rules (example configuration) */
-static void
-init_swap_rules(void)
-{
-	struct mac_swap_rule *rule;
-
-	/* Rule 1: Match all TCP traffic -> specific MAC */
-	rule = &g_config.swap_rules[0];
-	memset(rule, 0, sizeof(*rule));
-	rule->active = 1;
-	rule->key.protocol = IPPROTO_TCP;
-	rule->mask.protocol = 0xFF;
-	/* Wildcard src/dst IP and ports */
-	rule->mask.src_ip = 0;
-	rule->mask.dst_ip = 0;
-	rule->mask.src_port = 0;
-	rule->mask.dst_port = 0;
-	/* Set destination MAC */
-	memset(&rule->dst_mac, 0xAA, RTE_ETHER_ADDR_LEN);
-	g_config.num_swap_rules = 1;
-
-	/* Example: Rule 2 for UDP traffic */
-	rule = &g_config.swap_rules[1];
-	memset(rule, 0, sizeof(*rule));
-	rule->active = 1;
-	rule->key.protocol = IPPROTO_UDP;
-	rule->mask.protocol = 0xFF;
-	/* Wildcard src/dst IP and ports */
-	rule->mask.src_ip = 0;
-	rule->mask.dst_ip = 0;
-	rule->mask.src_port = 0;
-	rule->mask.dst_port = 0;
-	memset(&rule->dst_mac, 0xBB, RTE_ETHER_ADDR_LEN);
-	g_config.num_swap_rules = 2;
-
-	PKT_FWD_LOG(INFO, "Configured %u MAC swap rules", g_config.num_swap_rules);
-}
-
 /* Main function */
 int
 main(int argc, char *argv[])
