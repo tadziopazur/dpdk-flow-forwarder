@@ -98,10 +98,12 @@ struct mac_cache_config {
 	uint32_t gateway_ip;
 	struct rte_ether_addr gateway_mac;
 	struct rte_ether_addr local_mac;
-	
+
 	/* Limits */
+
+	/* Dynamic entries are for ARP-resolved mappings */
 	uint32_t max_dynamic_entries;
-	
+
 	/* Config rules */
 	struct mac_config_rule rules[MAC_CACHE_MAX_STATIC];
 	uint32_t num_rules;

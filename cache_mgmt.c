@@ -55,6 +55,7 @@ alloc_cache_entry(struct mac_cache *cache)
 	assert(cache->freelist_head != MAC_CACHE_INVALID_INDEX);
 	uint32_t idx = cache->freelist_head;
 	struct mac_cache_entry *entry = &cache->entries[idx];
+	++cache->num_entries;
 	cache->freelist_head = entry->next_free;
 	entry->next_free = MAC_CACHE_INVALID_INDEX;
 	return entry;
@@ -117,7 +118,6 @@ process_cache_miss(struct mac_cache *cache, const struct cache_miss_req *req)
 	/* Note: STATIC and DENIED rules should be pre-populated at init.
 	 * If we hit them here, it means wildcard rule matched.
 	 * Create dynamic entry based on rule type. */
-
 	if (rule && rule->type == MAC_CONFIG_DENIED) {
 		/* Wildcard denied rule - create denied entry */
 		entry = alloc_cache_entry(cache);

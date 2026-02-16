@@ -57,15 +57,6 @@ struct flow_key {
 	uint8_t _pad[3];
 } __rte_aligned(16);
 
-/* MAC swap rule - matches flow and specifies destination MAC */
-struct mac_swap_rule {
-	struct flow_key key;
-	struct flow_key mask;  /* Mask for wildcard matching */
-	struct rte_ether_addr dst_mac;
-	uint8_t active;  /* 1 if rule is active */
-	uint8_t _pad[1];
-} __rte_aligned(64);
-
 /* Per-flow statistics */
 struct flow_stats {
 	uint64_t packets;
@@ -167,10 +158,6 @@ struct pkt_fwd_config {
 	/* Rings */
 	struct rte_ring *input_rings[MAX_RX_QUEUES];
 	struct rte_ring *output_ring;
-	
-	/* MAC swap rules */
-	struct mac_swap_rule swap_rules[MAX_SWAP_RULES];
-	uint32_t num_swap_rules;
 	
 	/* Flow hash table */
 	struct rte_hash *flow_hash;
@@ -296,49 +283,6 @@ pkt_fwd_extract_flow_key(struct rte_mbuf *m, struct flow_key *key)
 	}
 
 	return 0;
-}
-
-/* Match flow key against rule with mask */
-static inline bool
-flow_key_match(const struct flow_key *key, const struct mac_swap_rule *rule)
-{
-	if ((key->src_ip & rule->mask.src_ip) != (rule->key.src_ip & rule->mask.src_ip))
-		return false;
-	if ((key->dst_ip & rule->mask.dst_ip) != (rule->key.dst_ip & rule->mask.dst_ip))
-		return false;
-	if (rule->mask.src_port && key->src_port != rule->key.src_port)
-		return false;
-	if (rule->mask.dst_port && key->dst_port != rule->key.dst_port)
-		return false;
-	if (rule->mask.protocol && key->protocol != rule->key.protocol)
-		return false;
-	
-	return true;
-}
-
-/* Find matching MAC swap rule */
-static inline const struct mac_swap_rule *
-find_swap_rule(const struct pkt_fwd_config *config, const struct flow_key *key)
-{
-	for (uint32_t i = 0; i < config->num_swap_rules; i++) {
-		const struct mac_swap_rule *rule = &config->swap_rules[i];
-		if (rule->active && flow_key_match(key, rule))
-			return rule;
-	}
-	return NULL;
-}
-
-/* Perform MAC swap */
-static inline void
-pkt_fwd_mac_swap(struct rte_mbuf *m, const struct mac_swap_rule *rule)
-{
-	struct rte_ether_hdr *eth_hdr;
-
-	eth_hdr = rte_pktmbuf_mtod(m, struct rte_ether_hdr *);
-	
-	/* src_mac ← dst_mac, dst_mac ← configured dst_mac */
-	rte_ether_addr_copy(&eth_hdr->dst_addr, &eth_hdr->src_addr);
-	rte_ether_addr_copy(&rule->dst_mac, &eth_hdr->dst_addr);
 }
 
 /* Get current timestamp in nanoseconds */

@@ -200,7 +200,7 @@ arp_resolver_main(void *arg)
 	int tx_mbufs_ready = 0;
 	struct arp_request req;
 	uint64_t last_retry_ns = 0;
-	int i;
+	uint32_t i;
 
 	struct rte_mempool *mp = cache->mem_pool;
 	if (!mp) {
@@ -215,7 +215,7 @@ arp_resolver_main(void *arg)
 		uint64_t now_ns = get_time_ns();
 
 		/* Process ARP replies from dedicated RX queue */
-		int nb_rx = rte_eth_rx_burst(ctx->port_id, ctx->arp_rx_queue, rx_bufs, ARP_BURST_SIZE);
+		uint32_t nb_rx = rte_eth_rx_burst(ctx->port_id, ctx->arp_rx_queue, rx_bufs, ARP_BURST_SIZE);
 
 		// TODO: recycle mbufs into tx_bufs
 		for (i = 0; i < nb_rx; ++i) {

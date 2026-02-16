@@ -16,14 +16,21 @@
 
 #include "pkt_fwd.h"
 
+// RX port layout
 #define RX_RING_SIZE 1024
-#define RX_ARP_RING_SIZE 64
-#define TX_RING_SIZE 1024
-#define TX_ARP_RING_SIZE 32
-#define MBUF_CACHE_SIZE 250
 
+// TX Port queues
 #define TX_SEND_QUEUE 0
 #define TX_ARP_QUEUE  1
+#define ARP_RX_QUEUE 0
+
+#define TX_RING_SIZE 1024
+#define RX_ARP_RING_SIZE 64
+#define TX_ARP_RING_SIZE 32
+
+// Per-core mbuf cache
+#define MBUF_CACHE_SIZE 2000
+
 
 extern int pkt_fwd_logtype;
 #define PKT_FWD_LOG(level, fmt, args...) \
@@ -161,12 +168,8 @@ ingress_port_init(uint16_t port, struct rte_mempool *mbuf_pool, uint16_t num_rx_
 {
 	struct rte_eth_conf port_conf;
 	struct rte_eth_dev_info dev_info;
-	int ret;
-	uint16_t q;
-	uint16_t total_rx_queues = num_rx_queues + 1;  // +1 for ARP
-	uint16_t arp_queue_id = num_rx_queues;
 
-	ret = port_init_common(port, &port_conf, &dev_info);
+	int ret = port_init_common(port, &port_conf, &dev_info);
 	if (ret < 0)
 		return ret;
 
@@ -175,14 +178,14 @@ ingress_port_init(uint16_t port, struct rte_mempool *mbuf_pool, uint16_t num_rx_
 	}
 
 	/* Configure the Ethernet device */
-	ret = rte_eth_dev_configure(port, total_rx_queues, 0, &port_conf);
+	ret = rte_eth_dev_configure(port, num_rx_queues, 0, &port_conf);
 	if (ret != 0) {
 		PKT_FWD_LOG(ERR, "Failed to configure RX port %u: %s", port, strerror(-ret));
 		return ret;
 	}
 
 	/* Allocate and set up RX queues */
-	for (q = 0; q < num_rx_queues; q++) {
+	for (uint16_t q = 0; q < num_rx_queues; q++) {
 		ret = rte_eth_rx_queue_setup(port, q, RX_RING_SIZE,
 				rte_eth_dev_socket_id(port), NULL, mbuf_pool);
 		if (ret < 0) {
@@ -190,26 +193,11 @@ ingress_port_init(uint16_t port, struct rte_mempool *mbuf_pool, uint16_t num_rx_
 			return ret;
 		}
 	}
-	// Setup ARP queue
-	ret = rte_eth_rx_queue_setup(port, arp_queue_id, RX_ARP_RING_SIZE,
-								  rte_eth_dev_socket_id(port), NULL, mbuf_pool);
-	if (ret < 0) {
-		PKT_FWD_LOG(ERR, "Failed to setup eth ARP queue %d: %s", arp_queue_id, strerror(-ret));
-		return ret;
-	}
 
 	/* Start the Ethernet port */
 	ret = rte_eth_dev_start(port);
 	if (ret < 0) {
 		PKT_FWD_LOG(ERR, "Failed to start (RX) port %u: %s", port, strerror(-ret));
-		return ret;
-	}
-
-	// Is it really meant to be called after the prot is started?
-	ret = setup_arp_rx_queue(port, arp_queue_id);
-	if (ret < 0) {
-		PKT_FWD_LOG(ERR, "Failed to setup ARP rx queue %d on port %d: %s",
-			arp_queue_id, port, strerror(-ret));
 		return ret;
 	}
 
@@ -232,15 +220,15 @@ ingress_port_init(uint16_t port, struct rte_mempool *mbuf_pool, uint16_t num_rx_
 }
 
 static int
-egress_port_init(uint16_t port, struct rte_mempool *mbuf_pool, uint16_t num_tx_queues)
+egress_port_init(uint16_t port, struct rte_mempool *mbuf_pool, uint16_t num_tx_queues, uint16_t num_rx_queues)
 {
 	(void)mbuf_pool;
+	(void)num_rx_queues;
 	struct rte_eth_conf port_conf;
 	struct rte_eth_dev_info dev_info;
 	struct rte_eth_txconf txconf;
-	int ret;
 
-	ret = port_init_common(port, &port_conf, &dev_info);
+	int ret = port_init_common(port, &port_conf, &dev_info);
 	if (ret < 0)
 		return ret;
 
@@ -255,7 +243,7 @@ egress_port_init(uint16_t port, struct rte_mempool *mbuf_pool, uint16_t num_tx_q
 	txconf = dev_info.default_txconf;
 	txconf.offloads = port_conf.txmode.offloads;
 	ret = rte_eth_tx_queue_setup(port, TX_SEND_QUEUE, TX_RING_SIZE,
-			rte_eth_dev_socket_id(port), &txconf);
+                                     rte_eth_dev_socket_id(port), &txconf);
 	if (ret < 0) {
 		PKT_FWD_LOG(ERR, "Failed to setup TX queue %d port %d: %s", TX_SEND_QUEUE, port, strerror(-ret));
 		return ret;
@@ -273,6 +261,22 @@ egress_port_init(uint16_t port, struct rte_mempool *mbuf_pool, uint16_t num_tx_q
 	if (ret < 0) {
 		PKT_FWD_LOG(ERR, "Failed to setup ARP rx queue %d on port %d: %s",
 			TX_ARP_QUEUE, port, strerror(-ret));
+		return ret;
+	}
+
+	// Setup ARP queue
+	uint16_t arp_queue_id = ARP_RX_QUEUE;
+	ret = rte_eth_rx_queue_setup(port, arp_queue_id, RX_ARP_RING_SIZE,
+				     rte_eth_dev_socket_id(port), NULL, mbuf_pool);
+	if (ret < 0) {
+		PKT_FWD_LOG(ERR, "Failed to setup eth ARP queue %d: %s", arp_queue_id, strerror(-ret));
+		return ret;
+	}
+	// Is it really meant to be called after the prot is started?
+	ret = setup_arp_rx_queue(port, arp_queue_id);
+	if (ret < 0) {
+		PKT_FWD_LOG(ERR, "Failed to setup ARP rx queue %d on port %d: %s",
+			arp_queue_id, port, strerror(-ret));
 		return ret;
 	}
 
@@ -373,55 +377,15 @@ parse_args(int argc, char **argv)
 	return 0;
 }
 
-/* Initialize MAC swap rules (example configuration) */
-static void
-init_swap_rules(void)
-{
-	struct mac_swap_rule *rule;
-
-	/* Rule 1: Match all TCP traffic -> specific MAC */
-	rule = &g_config.swap_rules[0];
-	memset(rule, 0, sizeof(*rule));
-	rule->active = 1;
-	rule->key.protocol = IPPROTO_TCP;
-	rule->mask.protocol = 0xFF;
-	/* Wildcard src/dst IP and ports */
-	rule->mask.src_ip = 0;
-	rule->mask.dst_ip = 0;
-	rule->mask.src_port = 0;
-	rule->mask.dst_port = 0;
-	/* Set destination MAC */
-	memset(&rule->dst_mac, 0xAA, RTE_ETHER_ADDR_LEN);
-	g_config.num_swap_rules = 1;
-
-	/* Example: Rule 2 for UDP traffic */
-	rule = &g_config.swap_rules[1];
-	memset(rule, 0, sizeof(*rule));
-	rule->active = 1;
-	rule->key.protocol = IPPROTO_UDP;
-	rule->mask.protocol = 0xFF;
-	/* Wildcard src/dst IP and ports */
-	rule->mask.src_ip = 0;
-	rule->mask.dst_ip = 0;
-	rule->mask.src_port = 0;
-	rule->mask.dst_port = 0;
-	memset(&rule->dst_mac, 0xBB, RTE_ETHER_ADDR_LEN);
-	g_config.num_swap_rules = 2;
-
-	PKT_FWD_LOG(INFO, "Configured %u MAC swap rules", g_config.num_swap_rules);
-}
-
 /* Main function */
 int
 main(int argc, char *argv[])
 {
-	unsigned int nb_ports;
-	unsigned int lcore_id, next_lcore;
+	unsigned int lcore_id;
 	uint16_t i;
-	int ret;
 
 	/* Initialize EAL */
-	ret = rte_eal_init(argc, argv);
+	int ret = rte_eal_init(argc, argv);
 	if (ret < 0)
 		rte_exit(EXIT_FAILURE, "Error with EAL initialization\n");
 
@@ -438,7 +402,7 @@ main(int argc, char *argv[])
 	signal(SIGTERM, signal_handler);
 
 	/* Check that there are at least 2 ports */
-	nb_ports = rte_eth_dev_count_avail();
+	unsigned int nb_ports = rte_eth_dev_count_avail();
 	if (nb_ports < 2)
 		rte_exit(EXIT_FAILURE, "Error: need at least 2 ports\n");
 
@@ -463,7 +427,6 @@ main(int argc, char *argv[])
 	g_config.mbuf_pool = rte_pktmbuf_pool_create("MBUF_POOL",
 		g_config.num_mbufs, MBUF_CACHE_SIZE, 0,
 		RTE_MBUF_DEFAULT_BUF_SIZE, rte_socket_id());
-
 	if (g_config.mbuf_pool == NULL)
 		rte_exit(EXIT_FAILURE, "Cannot create mbuf pool\n");
 
@@ -479,15 +442,12 @@ main(int argc, char *argv[])
 	if (pkt_fwd_rings_init(&g_config) < 0)
 		rte_exit(EXIT_FAILURE, "Cannot initialize rings\n");
 
-	/* Initialize MAC swap rules */
-	init_swap_rules();
-
 	/* Initialize RX port */
 	if (ingress_port_init(g_config.port_rx, g_config.mbuf_pool, g_config.num_rx_queues, 1) != 0)
 		rte_exit(EXIT_FAILURE, "Cannot init RX port %u\n", g_config.port_rx);
 
 	/* Initialize TX port */
-	if (egress_port_init(g_config.port_tx, g_config.mbuf_pool, 2) != 0)
+	if (egress_port_init(g_config.port_tx, g_config.mbuf_pool, 2, 1) != 0)
 		rte_exit(EXIT_FAILURE, "Cannot init TX port %u\n", g_config.port_tx);
 
 	/* Allocate thread contexts */
@@ -498,7 +458,7 @@ main(int argc, char *argv[])
 		rte_exit(EXIT_FAILURE, "Cannot allocate thread contexts\n");
 
 	/* Launch threads */
-	next_lcore = rte_get_next_lcore(-1, 1, 0);
+	unsigned int next_lcore = rte_get_next_lcore(-1, 1, 0);
 
 	/* Launch RX threads */
 	for (i = 0; i < g_config.num_rx_queues; i++) {
@@ -566,8 +526,8 @@ main(int argc, char *argv[])
 
 	static struct arp_resolver_ctx arp_ctx;
 	arp_ctx.cache = g_config.mac_cache;
-	arp_ctx.port_id = g_config.port_rx;
-	arp_ctx.arp_rx_queue = g_config.num_rx_queues;
+	arp_ctx.port_id = g_config.port_tx;
+	arp_ctx.arp_rx_queue = ARP_RX_QUEUE;
 	arp_ctx.lcore_id = next_lcore;
 	arp_ctx.force_quit = &g_config.force_quit;
 	if (rte_eal_remote_launch(arp_resolver_main, &arp_ctx, next_lcore) < 0)
