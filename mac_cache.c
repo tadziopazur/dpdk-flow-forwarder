@@ -81,12 +81,11 @@ parse_ip_with_mask(const char *str, uint32_t *ip, uint32_t *mask)
 static int
 parse_config_json(const char *filename, struct mac_cache_config *config)
 {
-	FILE *f;
 	char line[512];
 	char section[64] = "";
 	enum mac_config_type current_type = MAC_CONFIG_STATIC;
 
-	f = fopen(filename, "r");
+	FILE *f = fopen(filename, "r");
 	if (!f) {
 		MAC_CACHE_LOG(ERR, "Failed to open config file: %s", filename);
 		return -1;
@@ -274,14 +273,10 @@ prepopulate_cache(struct mac_cache *cache)
 int
 mac_cache_init(struct mac_cache *cache, const char *config_file)
 {
-	struct rte_hash_parameters hash_params;
-	uint32_t i;
-	int ret;
-
 	memset(cache, 0, sizeof(*cache));
 
 	/* Parse config */
-	ret = parse_config_json(config_file, &cache->config);
+	int ret = parse_config_json(config_file, &cache->config);
 	if (ret < 0)
 		return ret;
 
@@ -297,6 +292,7 @@ mac_cache_init(struct mac_cache *cache, const char *config_file)
 		return -ENOMEM;
 	}
 	cache->freelist_head = 0;
+	uint32_t i;
 	for (i = 0; i < cache->max_entries; ++i) {
 		cache->entries[i].state = MAC_STATE_FREE;
 		cache->entries[i].next_free = i + 1;
@@ -304,7 +300,7 @@ mac_cache_init(struct mac_cache *cache, const char *config_file)
 	cache->entries[cache->max_entries - 1].next_free = MAC_CACHE_INVALID_INDEX;
 
 	/* Create hash table */
-	memset(&hash_params, 0, sizeof(hash_params));
+	struct rte_hash_parameters hash_params = {0};
 	hash_params.name = "mac_cache_hash";
 	hash_params.entries = cache->max_entries * 2;
 	hash_params.key_len = sizeof(struct mac_cache_key);
@@ -350,7 +346,7 @@ mac_cache_init(struct mac_cache *cache, const char *config_file)
 	for (i = 0; i < MAC_CACHE_MAX_PENDING_ARPS - 1; i++) {
 		cache->pending_arps[i].next_free = i + 1;
 	}
-	cache->pending_arps[MAC_CACHE_MAX_PENDING_ARPS - 1].next_free = UINT32_MAX;
+	cache->pending_arps[MAC_CACHE_MAX_PENDING_ARPS - 1].next_free = MAC_CACHE_INVALID_INDEX;
 	cache->pending_arp_count = 0;
 
 	/* Pre-populate static and denied entries */
