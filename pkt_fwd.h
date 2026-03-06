@@ -24,19 +24,18 @@ extern "C" {
 /* Configuration constants */
 #define MAX_RX_QUEUES 16
 #define MAX_LCORES 128
-#define MAX_FLOWS 1048576  /* 1M flows */
-#define MAX_SWAP_RULES 256 /* Maximum MAC swap rules */
+#define MAX_FLOWS (800 * 1024)  /* 800k flows */
 #define FLOW_TABLE_ENTRIES (MAX_FLOWS * 2)
 
 #define DEFAULT_INPUT_RING_SIZE 8192
 #define DEFAULT_OUTPUT_RING_SIZE 32768
 #define DEFAULT_MBUF_POOL_SIZE (1024 * 1024 * 1024ULL)  /* 1GB worth of mbufs */
-#define MBUF_SIZE 2048
+#define MBUF_SIZE (2048 + 128)
 #define DEFAULT_NUM_MBUFS ((DEFAULT_MBUF_POOL_SIZE) / (MBUF_SIZE))
 
 #define SHM_NAME "/pkt_fwd_stats"
 #define RX_BURST_SIZE 32
-#define TX_BURST_SIZE 64
+#define TX_BURST_SIZE 16
 #define FILTER_THRESHOLD (TX_BURST_SIZE / 2)  /* Push threshold for filter threads */
 
 /* Thread types */

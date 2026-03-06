@@ -93,16 +93,11 @@ filter_thread_main(void *arg)
 
 		/* Update statistics */
 		/* TODO: move to per-cpu section and sync periodically*/
-		__atomic_add_fetch(&stats->processed_packets, processed,
-				   __ATOMIC_RELAXED);
-		__atomic_add_fetch(&stats->processed_bytes, processed_bytes,
-				   __ATOMIC_RELAXED);
-		__atomic_add_fetch(&stats->matched_flows, matched,
-				   __ATOMIC_RELAXED);
-		__atomic_add_fetch(&stats->no_match_flows, no_match,
-				   __ATOMIC_RELAXED);
-		__atomic_add_fetch(&stats->swapped_packets, swapped,
-				   __ATOMIC_RELAXED);
+		__atomic_add_fetch(&stats->processed_packets, processed, __ATOMIC_RELAXED);
+		__atomic_add_fetch(&stats->processed_bytes, processed_bytes, __ATOMIC_RELAXED);
+		__atomic_add_fetch(&stats->matched_flows, matched, __ATOMIC_RELAXED);
+		__atomic_add_fetch(&stats->no_match_flows, no_match, __ATOMIC_RELAXED);
+		__atomic_add_fetch(&stats->swapped_packets, swapped, __ATOMIC_RELAXED);
 
 		/* Enqueue processed packets to output ring if threshold met */
 		// TODO: only transfer the processed packets if either:
@@ -123,10 +118,8 @@ filter_thread_main(void *arg)
 				for (i = nb_enq; i < nb_out; i++)
 					rte_pktmbuf_free(out_bufs[i]);
 
-				__atomic_add_fetch(&stats->ring_full_events, 1,
-						   __ATOMIC_RELAXED);
-				__atomic_add_fetch(&stats->dropped_packets, dropped,
-						   __ATOMIC_RELAXED);
+				__atomic_add_fetch(&stats->ring_full_events, 1, __ATOMIC_RELAXED);
+				__atomic_add_fetch(&stats->dropped_packets, dropped, __ATOMIC_RELAXED);
 			}
 		}
 	}

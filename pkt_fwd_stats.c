@@ -52,6 +52,9 @@ pkt_fwd_shm_init(struct pkt_fwd_config *config)
 		close(fd);
 		shm_unlink(SHM_NAME);
 		return -1;
+	} else {
+		PKT_FWD_LOG(ERR, "Stats SHM file %s set to size %d *0x%x)",
+			    SHM_NAME, (int)shm_size, (int)shm_size);
 	}
 
 	/* Map shared memory */
@@ -62,6 +65,9 @@ pkt_fwd_shm_init(struct pkt_fwd_config *config)
 		close(fd);
 		shm_unlink(SHM_NAME);
 		return -1;
+	} else {
+		PKT_FWD_LOG(ERR, "Stats SHM segment mapped at %p (%d)",
+			    addr, (int)shm_size);
 	}
 
 	/* Initialize shared memory structure */

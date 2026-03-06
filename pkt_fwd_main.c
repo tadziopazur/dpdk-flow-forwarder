@@ -24,12 +24,12 @@
 #define TX_ARP_QUEUE  1
 #define ARP_RX_QUEUE 0
 
-#define TX_RING_SIZE 1024
+#define TX_RING_SIZE 4032
 #define RX_ARP_RING_SIZE 64
 #define TX_ARP_RING_SIZE 32
 
 // Per-core mbuf cache
-#define MBUF_CACHE_SIZE 2000
+#define MBUF_CACHE_SIZE 500
 
 
 extern int pkt_fwd_logtype;
@@ -58,11 +58,15 @@ configure_rss(struct rte_eth_conf *port_conf, struct rte_eth_dev_info const *dev
 	(void)num_queues;
 	int ret = 0;
 	/* Configure RSS */
-	uint64_t rx_req_offloads = RTE_ETH_RSS_IP | RTE_ETH_RSS_TCP | RTE_ETH_RSS_UDP;
+	uint64_t rx_req_offloads = RTE_ETH_RSS_IPV4 | RTE_ETH_RSS_TCP | RTE_ETH_RSS_UDP;
 
 	/* Verify RSS support */
 	if ((dev_info->flow_type_rss_offloads & rx_req_offloads) != rx_req_offloads) {
-		PKT_FWD_LOG(WARNING, "Device does not support all requested RSS hash types");
+		PKT_FWD_LOG(WARNING, "Device does not support all requested RSS hash types:"
+			      	     "\n  requested: RTE_ETH_RSS_IPV4 0x%lx, RTE_ETH_RSS_TCP 0x%lx, RTE_ETH_RSS_UDP 0x%lx"
+				     "\n  supported: 0x%lx",
+				     RTE_ETH_RSS_IPV4, RTE_ETH_RSS_TCP, RTE_ETH_RSS_UDP,
+				     dev_info->flow_type_rss_offloads);
 		rx_req_offloads &= dev_info->flow_type_rss_offloads;
 		ret = -1;
 	}
@@ -83,7 +87,7 @@ install_ip_filter(uint16_t port, uint16_t num_queues, int use_rss)
 	struct rte_flow_attr attr = {
 		.ingress = 1,
 	};
-	struct rte_flow_item pattern[2];
+	struct rte_flow_item pattern[3];
 	struct rte_flow_action action[2];
 	struct rte_flow_item_eth eth_spec;
 	struct rte_flow_item_eth eth_mask;
@@ -96,29 +100,66 @@ install_ip_filter(uint16_t port, uint16_t num_queues, int use_rss)
 	for (i = 0; i < num_queues; i++)
 		queues[i] = i;
 
+	int flow_pattern_idx = 0;
+#if 0
+	struct rte_flow_item_raw raw_spec = {
+	    .relative = 1, // Absolute offset
+	    .search = 0,   // Enable search
+	    .offset = 0,   // Start searching at offset 12
+	    .limit = 0,    // No limit on search range
+	    .length = 8,   // Match 4 bytes
+	    .pattern = "01234567" //0x12, 0x34, 0x56, 0x78, 0, 0, 0, 0
+	};
+
+	pattern[flow_pattern_idx].type = RTE_FLOW_ITEM_TYPE_RAW;
+	pattern[flow_pattern_idx].spec = &raw_spec;
+	pattern[flow_pattern_idx].mask = &raw_spec;
+	pattern[flow_pattern_idx].last = NULL;
+	flow_pattern_idx++;
+#endif
+
+
 	/* Match IPv4 packets */
 	memset(&eth_spec, 0, sizeof(eth_spec));
 	memset(&eth_mask, 0, sizeof(eth_mask));
 	eth_spec.type = rte_cpu_to_be_16(RTE_ETHER_TYPE_IPV4);
 	eth_mask.type = 0xFFFF;
 
-	pattern[0].type = RTE_FLOW_ITEM_TYPE_ETH;
-	pattern[0].spec = &eth_spec;
-	pattern[0].mask = &eth_mask;
-	pattern[0].last = NULL;
+	pattern[flow_pattern_idx].type = RTE_FLOW_ITEM_TYPE_ETH;
+	pattern[flow_pattern_idx].spec = &eth_spec;
+	pattern[flow_pattern_idx].mask = &eth_mask;
+	pattern[flow_pattern_idx].last = NULL;
+	flow_pattern_idx++;
 
-	pattern[1].type = RTE_FLOW_ITEM_TYPE_END;
+	pattern[flow_pattern_idx].type = RTE_FLOW_ITEM_TYPE_END;
+	flow_pattern_idx++;
 
 	if (use_rss) {
 		assert(num_queues > 1);
 		/* Action: RSS to queues */
 		struct rte_flow_action_rss rss_action = {0};
-		rss_action.types = RTE_ETH_RSS_IP | RTE_ETH_RSS_TCP | RTE_ETH_RSS_UDP;
+		rss_action.types = RTE_ETH_RSS_IPV4 | RTE_ETH_RSS_TCP | RTE_ETH_RSS_UDP;
 		rss_action.queue_num = num_queues;
 		rss_action.queue = queues;
 
 		action[0].type = RTE_FLOW_ACTION_TYPE_RSS;
 		action[0].conf = &rss_action;
+	        uint8_t rss_key[64];
+                struct rte_eth_rss_conf rss_conf = {
+                    .rss_key = rss_key,
+                    .rss_key_len = sizeof(rss_key),
+		    .rss_hf = rss_action.types
+                };
+                int ret = rte_eth_dev_rss_hash_conf_get(port, &rss_conf);
+		if (ret) {
+		    PKT_FWD_LOG(ERR, "rte_eth_dev_rss_hash_conf_get() failed with %s", strerror(-ret));
+		    return -1;
+		} else {
+		    PKT_FWD_LOG(INFO, "rte_eth_dev_rss_hash_conf_get(): key length %d, rss types 0x%lx",
+			    rss_conf.rss_key_len, rss_conf.rss_hf);
+		}
+		rss_action.key = rss_key;
+		rss_action.key_len = rss_conf.rss_key_len;
 	} else {
 		assert(num_queues == 1);
 		struct rte_flow_action_queue queue_action = { .index =  0 };
@@ -130,7 +171,7 @@ install_ip_filter(uint16_t port, uint16_t num_queues, int use_rss)
 
 	/* Validate flow rule */
 	if (rte_flow_validate(port, &attr, pattern, action, &error) != 0) {
-		PKT_FWD_LOG(ERR, "Flow validation failed: %s", error.message);
+		PKT_FWD_LOG(ERR, "Flow validation failed: port %d, rx q# %d, %s", port, num_queues, error.message);
 		return -1;
 	}
 
@@ -207,11 +248,13 @@ ingress_port_init(uint16_t port, struct rte_mempool *mbuf_pool, uint16_t num_rx_
 		PKT_FWD_LOG(WARNING, "Failed to enable promiscuous mode: %s", strerror(-ret));
 	}
 
+#if 0
 	/* Install rte_flow rule to filter IP packets */
 	ret = install_ip_filter(port, num_rx_queues, use_rss);
 	if (ret != 0) {
 		PKT_FWD_LOG(WARNING, "Failed to install IP filter, continuing anyway");
 	}
+#endif
 
 	PKT_FWD_LOG(INFO, "Port %u initialized with %u RX queues and RSS %s",
 				port, num_rx_queues, use_rss == 1 ? "enabled" : "disabled");
@@ -232,8 +275,8 @@ egress_port_init(uint16_t port, struct rte_mempool *mbuf_pool, uint16_t num_tx_q
 	if (ret < 0)
 		return ret;
 
-	/* Configure the Ethernet device */
-	ret = rte_eth_dev_configure(port, 0, num_tx_queues, &port_conf);
+	/* Configure the Ethernet device. RX queue for ARP replies, 2 TX -main  flow and ARP requests */
+	ret = rte_eth_dev_configure(port, 1, num_tx_queues, &port_conf);
 	if (ret != 0) {
 		PKT_FWD_LOG(ERR, "Failed to configure TX port %u: %s", port, strerror(-ret));
 		return ret;
@@ -246,13 +289,6 @@ egress_port_init(uint16_t port, struct rte_mempool *mbuf_pool, uint16_t num_tx_q
                                      rte_eth_dev_socket_id(port), &txconf);
 	if (ret < 0) {
 		PKT_FWD_LOG(ERR, "Failed to setup TX queue %d port %d: %s", TX_SEND_QUEUE, port, strerror(-ret));
-		return ret;
-	}
-
-	/* Start the Ethernet port */
-	ret = rte_eth_dev_start(port);
-	if (ret < 0) {
-		PKT_FWD_LOG(ERR, "Failed to start (TX) port %u: %s", port, strerror(-ret));
 		return ret;
 	}
 
@@ -279,6 +315,24 @@ egress_port_init(uint16_t port, struct rte_mempool *mbuf_pool, uint16_t num_tx_q
 			arp_queue_id, port, strerror(-ret));
 		return ret;
 	}
+
+	struct rte_eth_fc_conf fc_conf;
+	rte_eth_dev_flow_ctrl_get(port, &fc_conf);
+	fc_conf.mode = RTE_ETH_FC_NONE;
+	int rv = rte_eth_dev_flow_ctrl_set(port, &fc_conf);
+	printf("TX pause: %d, RX pause: %d; rv = %d\n", fc_conf.send_xon, fc_conf.pause_time, rv);
+
+
+	/* Start the Ethernet port */
+	ret = rte_eth_dev_start(port);
+	if (ret < 0) {
+		PKT_FWD_LOG(ERR, "Failed to start (TX) port %u: %s", port, strerror(-ret));
+		return ret;
+	}
+
+	struct rte_eth_link link;
+        rte_eth_link_get(port, &link);
+        printf("Speed: %u\n", link.link_speed);
 
 	/* Enable promiscuous mode */
 	// ret = rte_eth_promiscuous_enable(port);
@@ -404,7 +458,7 @@ main(int argc, char *argv[])
 	/* Check that there are at least 2 ports */
 	unsigned int nb_ports = rte_eth_dev_count_avail();
 	if (nb_ports < 2)
-		rte_exit(EXIT_FAILURE, "Error: need at least 2 ports\n");
+		rte_exit(EXIT_FAILURE, "Error: need at least 2 ports, have %d\n", nb_ports);
 
 	/* Configure ports */
 	g_config.port_rx = 0;
@@ -424,11 +478,33 @@ main(int argc, char *argv[])
 		rte_exit(EXIT_FAILURE, "Cannot initialize MAC cache\n");
 
 	/* Create mbuf pool */
-	g_config.mbuf_pool = rte_pktmbuf_pool_create("MBUF_POOL",
-		g_config.num_mbufs, MBUF_CACHE_SIZE, 0,
-		RTE_MBUF_DEFAULT_BUF_SIZE, rte_socket_id());
-	if (g_config.mbuf_pool == NULL)
-		rte_exit(EXIT_FAILURE, "Cannot create mbuf pool\n");
+	int num_mbufs = g_config.num_mbufs;
+	int cache_size = MBUF_CACHE_SIZE;
+	int bufsize = RTE_MBUF_DEFAULT_BUF_SIZE;
+	int idx = 0;
+	do {
+		g_config.mbuf_pool = rte_pktmbuf_pool_create("MBUF_POOL",
+			num_mbufs, cache_size, 0,
+			bufsize, rte_socket_id());
+		if (g_config.mbuf_pool == NULL)
+			PKT_FWD_LOG(ERR, "Cannot create mbuf pool %d, %d, 0, %d, %d\n",
+				    num_mbufs, cache_size,
+				    bufsize, rte_socket_id());
+		else
+			break;
+
+		switch (idx) {
+		case 0:
+			num_mbufs /= 2;
+			break;
+		case 1:
+			cache_size /= 2;
+			break;
+		}
+		idx = (idx + 1) % 2;
+		if (num_mbufs < 1000 || cache_size < 64)
+			exit(0);
+	} while (true);
 
 	/* Initialize shared memory */
 	if (pkt_fwd_shm_init(&g_config) < 0)
@@ -443,8 +519,10 @@ main(int argc, char *argv[])
 		rte_exit(EXIT_FAILURE, "Cannot initialize rings\n");
 
 	/* Initialize RX port */
-	if (ingress_port_init(g_config.port_rx, g_config.mbuf_pool, g_config.num_rx_queues, 1) != 0)
-		rte_exit(EXIT_FAILURE, "Cannot init RX port %u\n", g_config.port_rx);
+	if (ingress_port_init(g_config.port_rx, g_config.mbuf_pool,
+			      g_config.num_rx_queues, g_config.num_rx_queues > 1/*use_rss*/) != 0)
+		rte_exit(EXIT_FAILURE, "Cannot init RX port %u with %d rx queues\n",
+			 g_config.port_rx, g_config.num_rx_queues);
 
 	/* Initialize TX port */
 	if (egress_port_init(g_config.port_tx, g_config.mbuf_pool, 2, 1) != 0)
@@ -514,6 +592,7 @@ main(int argc, char *argv[])
 
 	static struct cache_mgmt_ctx cache_mgmt_ctx;
 	cache_mgmt_ctx.cache = g_config.mac_cache;
+	cache_mgmt_ctx.cache->mem_pool = g_config.mbuf_pool;
 	cache_mgmt_ctx.lcore_id = next_lcore;
 	cache_mgmt_ctx.force_quit = &g_config.force_quit;
 
